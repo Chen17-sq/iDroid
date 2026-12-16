@@ -53,6 +53,15 @@ public final class InstallJobsTest {
         for (int i = 0; i < 33; i++)
             store.fail(new InstallJobs.Job(InstallJobs.newId(), "newer.ipa"), null, "bad ZIP");
 
+        // A regular file makes list() fail even when the test process can bypass permissions.
+        File saved = new File(home, "saved-shares");
+        Files.move(store.pendingShares.toPath(), saved.toPath());
+        write(store.pendingShares, "unavailable");
+        store.recover();
+        check(receipt.isFile() && store.list().size() == 35);
+        Files.delete(store.pendingShares.toPath());
+        Files.move(saved.toPath(), store.pendingShares.toPath());
+
         // Recovery can trim history before GuestShare scans pending-shares on the next boot.
         store = new InstallJobs(home);
         store.recover();
