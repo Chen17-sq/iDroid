@@ -53,8 +53,7 @@ const TRIAGE_LABELS = {
 };
 const TRIAGE_LABEL_NAMES = Object.values(TRIAGE_LABELS).map(label => label.name);
 const LOGS_LABEL = { name: 'needs-logs', color: 'FBCA04', description: 'A bug report waiting for its logs' };
-// What counts as logs given: a link to an uploaded file or a gist, in the issue or in a comment
-// of its author's. A ZIP's name alone is not: it is what is left when the upload failed.
+// A ZIP's name alone is what is left when the upload failed. Look for an upload or gist URL.
 const LOGS = /(github\.com\/user-attachments\/files\/|github\.com\/[^/ ]+\/[^/ ]+\/files\/|gist\.github\.com\/)/i;
 const ATTACHMENT = /https:\/\/github\.com\/user-attachments\/files\/\d+\/[^\s)\]>"'`]+/g;
 // The issue form's fields (ISSUE_TEMPLATE/bug.yml), as GitHub renders them.
@@ -68,7 +67,7 @@ const FIELDS = {
 // The reply to a report without logs. Its author cannot reopen what the bot closed, so the
 // reply says what does: a comment (or an edit) with the logs.
 function noLogsReply(repository, closed) {
-    const reply = `This report has no logs, and without them we can hardly tell what went wrong. Right after the problem, before opening the app again: long-press iDroid's icon → **Settings** → **Share logs**, and drop the ZIP file into a comment here.
+    const reply = `This report has no logs, and without them we can hardly tell what went wrong. Right after the problem, before opening the app again: long-press iDroid's icon → **Settings** → **Feedback and diagnostics** → **Share logs**, and drop the ZIP file into a comment here.
 
 Questions and ideas go to [Discussions](https://github.com/${repository}/discussions); most stuck first boots are answered in the [known issues](https://github.com/${repository}/blob/main/KNOWN-ISSUES.md).`;
     return closed ? `${reply}\n\nClosing until the logs are here: reply with them, and it is reopened and looked at.` : reply;
@@ -149,14 +148,56 @@ function pendingTriage(comments, id, env) {
     return triageComments(comments, env).find(comment => comment.body.includes(marker(id, 'pending')));
 }
 
+// LogShare.excerpt emits up to 100 lines per section. A heading or one quoted error
+// on its own is too little to distinguish an excerpt from a description.
+function containsLogs(body) {
+    if (!body) return false;
+    if (LOGS.test(body)) return true;
+    let prefix, remaining = 0, matches = 0;
+    for (const line of body.split(/\r?\n/)) {
+        const text = line.trim();
+        if (text.startsWith('--- ')) {
+            if (text === '--- ikernel.log ---') prefix = /^ikernel:\s+\S/;
+            else if (text === '--- gpu-probe.log ---') prefix = /^(gpu-host|libidroid_vulkan):\s+\S/;
+            else prefix = null;
+            remaining = 100;
+            matches = 0;
+        } else if (prefix && remaining > 0) {
+            remaining--;
+            if (prefix.test(text) && ++matches === 2) return true;
+        }
+    }
+    return false;
+}
+
+// A reporter may paste ikernel.log directly, without the app's section heading.
+// Require a block at the start of the Logs field or reply, not lines quoted in prose.
+function rawKernelLog(text) {
+    const lines = (text ?? '').trimStart().split(/\r?\n/, 3);
+    return lines.length === 3 && lines.every(line => /^ikernel:\s+\S/.test(line));
+}
+
 function hasLogs(issue, comments) {
-    return LOGS.test(issue.body || '') || authorComments(issue, comments).some(comment => LOGS.test(comment.body || ''));
+    return containsLogs(issue.body) || rawKernelLog(parseFields(issue.body).logs)
+        || authorComments(issue, comments).some(comment => containsLogs(comment.body) || rawKernelLog(comment.body));
+}
+
+// Separate uploads often arrive alphabetically, putting ikernel.log and
+// logcat.txt after several setup logs. Prefer a full archive, then the
+// runtime diagnostics, when the snapshot cannot fit every file.
+function attachmentPriority(url) {
+    if (/\.zip$/i.test(url)) return 0;
+    if (/\/(ikernel\.log|logcat\.txt)$/.test(url)) return 1;
+    if (/\/(device\.txt|gpu-host\.log|gpu-probe\.log)$/.test(url)) return 2;
+    return 3;
 }
 
 function attachments(issue, comments) {
     const texts = [issue.body || '', ...authorComments(issue, comments).map(comment => comment.body || '')];
     const urls = texts.flatMap(text => text.match(ATTACHMENT) || []);
-    return [...new Set(urls)].slice(0, MAX_ATTACHMENTS);
+    const unique = [...new Set(urls)];
+    if (unique.length <= MAX_ATTACHMENTS) return unique;
+    return unique.sort((a, b) => attachmentPriority(a) - attachmentPriority(b)).slice(0, MAX_ATTACHMENTS);
 }
 
 function parseFields(body) {
@@ -1047,8 +1088,8 @@ function staleDays(env) {
 }
 
 const STALE_TEXT = {
-    en: (days, closed) => `This has waited ${days} days for what was asked above.${closed ? ' Closing it until that is here: reply with it (for a failure, a fresh ZIP from long-press iDroid\'s icon → **Settings** → **Share logs**), and it is reopened.' : ''}`,
-    zh: (days, closed) => `这里等上面所问的内容已经 ${days} 天了。${closed ? '先关闭，等补充之后再看：请直接在这里回复（如果是故障，请长按 iDroid 图标 → **设置** → **分享日志**，附上新的 ZIP），回复后会重新打开。' : ''}`,
+    en: (days, closed) => `This has waited ${days} days for what was asked above.${closed ? ' Closing it until that is here: reply with it (for a failure, a fresh ZIP from long-press iDroid\'s icon → **Settings** → **Feedback and diagnostics** → **Share logs**), and it is reopened.' : ''}`,
+    zh: (days, closed) => `这里等上面所问的内容已经 ${days} 天了。${closed ? '先关闭，等补充之后再看：请直接在这里回复（如果是故障，请长按 iDroid 图标 → **设置** → **反馈与诊断** → **分享日志**，附上新的 ZIP），回复后会重新打开。' : ''}`,
 };
 
 // The comments that ask the reporter for something: the bot's triages and the project's own.
